@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>STADVDB MCO2</title>
+</head>
+<body>
+  <h1>STADVDB MCO2</h1>
+
+  <p>Node: <strong id="node">...</strong></p>
+  <p>Role: <strong id="role">...</strong></p>
+  <p>Fragment: <strong id="fragment">...</strong></p>
+
+  <h2>Trips</h2>
+  <pre id="trips">loading...</pre>
+
+  <script>
+    fetch('/api/health')
+      .then(r => r.json())
+      .then(h => {
+        document.getElementById('node').textContent = h.node;
+        document.getElementById('role').textContent = h.role;
+        document.getElementById('fragment').textContent = h.fragment;
+      });
+
+    fetch('/api/trips?limit=5')
+      .then(r => r.json())
+      .then(d => {
+        document.getElementById('trips').textContent = JSON.stringify(d.rows, null, 2);
+      })
+      .catch(e => {
+        document.getElementById('trips').textContent = 'DB not available yet: ' + e.message;
+      });
+  </script>
+</body>
+</html>
