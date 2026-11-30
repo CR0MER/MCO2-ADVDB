@@ -38,11 +38,11 @@ app.get('/api/verify', async (req, res, next) => {
   try {
 
     const [r] = await db.query(
-      `SELECT COUNT(*) AS rows, COALESCE(SUM(total_amount),0) AS total_amount 
+      `SELECT COUNT(*) AS row_count, COALESCE(SUM(total_amount),0) AS total_amount 
        FROM trips`
     );
 
-    res.json({ node: cfg.nodeId, rows: r.rows, total_amount: r.total_amount });
+    res.json({ node: cfg.nodeId, rows: r.row_count, total_amount: r.total_amount });
 
   } catch (err) {
     next(err);
