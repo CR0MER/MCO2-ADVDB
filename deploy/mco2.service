@@ -1,0 +1,11 @@
+[Unit]
+Description=STADVDB MCO2 Node
+
+[Service]
+WorkingDirectory=/opt/mco2-repo/build
+ExecStart=/usr/bin/env node /opt/mco2-repo/build/src/server.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
