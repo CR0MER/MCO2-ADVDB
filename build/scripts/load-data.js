@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const cfg = require('../src/config');
-const { query } = require('../src/db');
+const { query, pool } = require('../src/db');
 
 // Read flags like --node=artemis or --reset (just gets command line arguments)
 const arg = (name, fallback) => {
@@ -58,7 +58,10 @@ async function main() {
   // Clear existing records if --reset is specified
   if (reset) {
     await query('DELETE FROM trips');
-    console.log(`[${node}] cleared trips table`);
+    await query('DELETE FROM outbox');          // stale notes would replay against reloaded data
+    await query('DELETE FROM replication_log');
+    await query("DELETE FROM node_state WHERE name = 'next_id'");
+    console.log(`[${node}] cleared trips, outbox, replication_log`);
   }
 
   // Insert records in batches
@@ -80,7 +83,9 @@ async function main() {
   console.log(`[${node}] source: ${file}`);
 }
 
-main().catch(e => {
-  console.error(`[${node}] ${e.message}`);
-  process.exit(1);
-});
+main()
+  .catch(e => {
+    console.error(`[${node}] ${e.message}`);
+    process.exitCode = 1;
+  })
+  .finally(() => pool.end()); // without this the open pool keeps the process alive forever

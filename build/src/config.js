@@ -37,6 +37,24 @@ function ownsRow(node, tripId) {
   return node === 'artemis' ? !odd : odd;
 }
 
+// Turn "1.2.3.4", "1.2.3.4:3001" or "http://1.2.3.4:3001" into a full base URL
+function normalizeUrl(raw, node) {
+  if (!raw || raw.startsWith('<')) return null;
+  let url = raw.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//.test(url)) url = `http://${url}`;
+  if (!/:\d+$/.test(url)) url += `:${DEFAULT_PORTS[node]}`;
+  return url;
+}
+
+// Insert IDs are allocated per node from disjoint ranges so three independent
+// nodes never hand out the same trip_id. Shards keep their parity.
+//   artemis: even, from 2,000,000 | athena: odd, from 3,000,001 | hera: any, from 10,000,000
+const ID_ALLOCATION = {
+  hera: { start: 10000000, step: 1 },
+  artemis: { start: 2000000, step: 2 },
+  athena: { start: 3000001, step: 2 },
+};
+
 // Export node configuration and helper functions
 module.exports = {
   nodeId,
@@ -44,12 +62,18 @@ module.exports = {
   port: Number(process.env.PORT || DEFAULT_PORTS[nodeId]),
   fragment: LABELS[nodeId],
 
-  // URLs of the other nodes
+  // URLs of the other nodes (full base URLs, with port)
   peers: {
-    hera: process.env.URL_HERA,
-    artemis: process.env.URL_ARTEMIS,
-    athena: process.env.URL_ATHENA,
+    hera: normalizeUrl(process.env.URL_HERA, 'hera'),
+    artemis: normalizeUrl(process.env.URL_ARTEMIS, 'artemis'),
+    athena: normalizeUrl(process.env.URL_ATHENA, 'athena'),
   },
+
+  // Replication settings
+  internalToken: process.env.INTERNAL_TOKEN || 'dev-token',
+  workerIntervalMs: Number(process.env.WORKER_INTERVAL_MS || 3000),
+  requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS || 3000),
+  idAllocation: ID_ALLOCATION[nodeId],
 
   // Database connection settings
   db: {

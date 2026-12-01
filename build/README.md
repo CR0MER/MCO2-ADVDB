@@ -62,3 +62,38 @@ Dataset/V2 (500 rows)/trips_table.sql
 ```
 
 If the dataset is stored somewhere else, you can specify its location using `--file=...`.
+## Replication
+
+Each node has the same tables: `trips`, `outbox` (to-do list), `replication_log` (receipt book) and `node_state` (switches). Full design notes and rationale are in `../REPLICATION-REVIEW.md`.
+
+- **Write:** the local change and an `outbox` note are committed in ONE transaction, then the user gets "success". Shard writes target `hera`; hera writes target the owning shard.
+- **Deliver:** a worker on every node sends pending notes oldest-first per target, stops at the first failure (keeps order) and retries with backoff. It also scans once on startup, which is the recovery trigger.
+- **Receive:** `POST /internal/replicate` applies the row image and records the receipt in ONE transaction. Duplicates are ignored, and a receiver never creates a new outbox note.
+- **Conflicts:** last-writer-wins on `(last_modified, last_origin)`. Deletes are tombstones (`is_deleted = 1`).
+- **IDs:** inserts get IDs from disjoint per-node ranges (artemis even from 2,000,000, athena odd from 3,000,001, hera from 10,000,000).
+- **Wrong node:** a write sent to a shard that doesn't own the row is forwarded to the owner, or to hera if the owner is unreachable (hera then queues a note for the owner).
+
+### Setup on each node
+
+```powershell
+npm install
+npm run init-schema        # creates/upgrades the tables; safe to re-run
+npm run load-data -- --reset
+```
+
+Set `URL_HERA`, `URL_ARTEMIS`, `URL_ATHENA` (with ports) and the same `INTERNAL_TOKEN` on all three nodes.
+
+### Endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/trips`, `PUT /api/trips/:id`, `DELETE /api/trips/:id` | User writes (any node). Optional `isolation` level. |
+| `GET /api/trips/:id` | Read one trip; proxies to the owner/hera if not stored locally. |
+| `GET /api/outbox?status=PENDING\|APPLIED\|ALL` | Inspect the outbox. |
+| `GET/POST /api/node-state` | `block_inbound` (node looks down to peers) and `block_outbound` (pauses the worker). |
+| `POST /api/replication/flush` | Run one delivery pass now. |
+| `POST /internal/replicate`, `POST /internal/write` | Node-to-node only (needs `x-internal-token`). |
+
+### Tests
+
+With all three nodes running: `INTERNAL_TOKEN=... npm run test:replication -- --runs=3`. It covers shard→central, central→shard, forwarding, tombstones, duplicate delivery, the four Step 4 failure/recovery cases, ordering and concurrent same-row writes.

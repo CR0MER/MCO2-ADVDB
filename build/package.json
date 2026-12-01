@@ -5,7 +5,9 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "load-data": "node scripts/load-data.js"
+    "load-data": "node scripts/load-data.js",
+    "init-schema": "node scripts/init-schema.js",
+    "test:replication": "node scripts/test-replication.js"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
