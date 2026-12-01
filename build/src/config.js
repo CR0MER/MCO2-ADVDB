@@ -40,6 +40,7 @@ function ownsRow(node, tripId) {
 // Export node configuration and helper functions
 module.exports = {
   nodeId,
+  nodes: VALID_NODES,
   role: ROLES[nodeId],
   port: Number(process.env.PORT || DEFAULT_PORTS[nodeId]),
   fragment: LABELS[nodeId],

@@ -22,6 +22,21 @@ The dataset is divided among the three nodes based on the `trip_id`.
 
 The fragmentation rule is defined in `src/config.js` through the `ownsRow()` function. The data loader also uses this function to determine which records should be inserted into each node. This way, we don't have to maintain the same logic in multiple places.
 
+## Replication
+
+Fragmentation decides which node initially loads a row. After that, every write is sent to **all** other nodes so all three databases hold the same value for that row. Reads are local and are never replicated.
+
+| Operation | Endpoint | Behavior |
+|---|---|---|
+| Insert | `POST /replicate/records/insert` | Insert locally, forward to both peers; peer inserts with upsert so retries are safe. A duplicate `trip_id` returns `409`. |
+| Update | `POST /replicate/records/update` | Update locally, forward the resulting full row to both peers so even a node missing that fragment gets it. |
+| Delete | `POST /replicate/records/delete` | Delete locally, forward `{ trip_id }` to both peers. |
+| Read | `GET /replicate/records/read?trip_id=...` | Read this node's local MySQL only. |
+
+Peer requests carry `x-replica: 1` and the optional `x-replication-secret`, so a node only applies them and never forwards them again. Set the same `REPLICATION_SECRET` on all three nodes and fill in all three `URL_*` values. If a peer cannot be reached within `REPLICATION_TIMEOUT_MS`, the caller gets `502` with the list of failed nodes.
+
+Because the initial dataset is still loaded per fragment, the three tables start with different row counts; replication keeps them in sync from the first insert/update/delete onward.
+
 ## Running Locally
 
 First, install the required packages and create your own `.env` file:

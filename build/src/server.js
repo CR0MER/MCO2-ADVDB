@@ -3,11 +3,12 @@ const express = require('express');
 const path = require('path');
 const cfg = require('./config');
 const db = require('./db');
+const replicationRoutes = require('./routes/replication');
 
 const app = express();
 app.use(express.json());
-
 app.use(express.static(path.join(__dirname, 'public')));
+app.use('/replicate', replicationRoutes);
 
 // Quick proof that the correct node is alive
 app.get('/api/health', (req, res) => {
@@ -52,7 +53,7 @@ app.get('/api/verify', async (req, res, next) => {
 // Catch errors and return JSON instead of crashing
 app.use((err, req, res, next) => {
   console.error(`[${cfg.nodeId}]`, err.message);
-  res.status(500).json({ error: err.message, node: cfg.nodeId });
+  res.status(err.status || 500).json({ error: err.message, node: cfg.nodeId });
 });
 
 app.listen(cfg.port, () => {
