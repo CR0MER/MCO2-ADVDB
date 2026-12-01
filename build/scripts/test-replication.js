@@ -110,6 +110,21 @@ const cases = {
       && Number((await getRow('athena', 9)).total_amount) === 41.4, 'athena caught up');
   },
 
+  async 'recovery: a node that lost rows repairs itself with reconcile (needs TEST_DB_ATHENA_PORT)'() {
+    if (!process.env.TEST_DB_ATHENA_PORT) { console.log('     (skipped: set TEST_DB_ATHENA_PORT, TEST_DB_USER, TEST_DB_PASSWORD, DB_NAME)'); return; }
+    const mysql = require('mysql2/promise');
+    const conn = await mysql.createConnection({ host: '127.0.0.1', port: Number(process.env.TEST_DB_ATHENA_PORT),
+      user: process.env.TEST_DB_USER || 'root', password: process.env.TEST_DB_PASSWORD || '', database: process.env.DB_NAME || 'stadvdb_mco2' });
+    try {
+      const before = Number((await call('athena', 'GET', '/api/verify')).body.rows);
+      await conn.query('DELETE FROM trips WHERE trip_id IN (13, 15, 17)'); // simulate data lost in a crash/restore
+      check(Number((await call('athena', 'GET', '/api/verify')).body.rows) === before - 3, 'rows were lost');
+      const r = await call('athena', 'POST', '/api/recovery/reconcile', { full: true });
+      check(r.body.reconcile.peers.hera.repaired >= 3, `reconcile repaired rows (got ${JSON.stringify(r.body.reconcile.peers)})`);
+      check(Number((await call('athena', 'GET', '/api/verify')).body.rows) === before, 'row count restored');
+    } finally { await conn.end(); }
+  },
+
   async 'ordering: update then delete queued while target down end deleted, in order'() {
     const id = (await call('hera', 'POST', '/api/trips', trip({ total_amount: 1 }))).body.row.trip_id;
     await until(async () => !!(await getRow(id % 2 ? 'athena' : 'artemis', id)), 'shard has the row');

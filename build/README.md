@@ -97,3 +97,13 @@ Set `URL_HERA`, `URL_ARTEMIS`, `URL_ATHENA` (with ports) and the same `INTERNAL_
 ### Tests
 
 With all three nodes running: `INTERNAL_TOKEN=... npm run test:replication -- --runs=3`. It covers shard→central, central→shard, forwarding, tombstones, duplicate delivery, the four Step 4 failure/recovery cases, ordering and concurrent same-row writes.
+
+### Recovery
+
+1. **Outbox retry (normal case):** a node that was down misses nothing the others sent: the senders keep notes `PENDING` and the worker retries until acknowledged. Receipts make replays harmless.
+2. **Startup scan:** every node runs a delivery pass and a reconcile as soon as it starts.
+3. **Reconcile (repair case):** `POST /api/recovery/reconcile` (optionally `{"full": true}`) pulls from the peers every row this node should hold and applies the newer versions with the same last-writer-wins rule. It repairs data lost despite acknowledged notes (crash, restore from backup). Shards pull from hera; hera pulls from both shards. It never creates outbox notes.
+4. **Status:** `GET /api/recovery/status` shows pending notes per target, the failure switches and the last reconcile report.
+5. **Users are shielded:** reads and writes sent to any node are served by the owner, or by hera if the owner is down; the owner catches up by recovery steps 1 to 3.
+
+The recovery test needs direct DB access to simulate lost rows: set `TEST_DB_ATHENA_PORT` (and `TEST_DB_USER`, `TEST_DB_PASSWORD`, `DB_NAME`); otherwise that case is skipped.

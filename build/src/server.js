@@ -129,7 +129,27 @@ app.post('/internal/write', wrap(async (req, res) => {
   res.json({ ...result, handled_by: cfg.nodeId });
 }));
 
+// A recovering peer asks for rows it should hold (it filters by its own ownership rule)
+app.post('/internal/changes', wrap(async (req, res) => {
+  const { requester, since = 0, after = 0 } = req.body || {};
+  const limit = 500;
+  const rows = await repl.changesFor(requester, Number(since), Number(after), limit);
+  res.json({ node: cfg.nodeId, rows, more: rows.length === limit });
+}));
+
 // ---------- observability + failure simulation ----------
+
+// What recovery is doing: pending notes per target, switches, and the last reconcile report
+app.get('/api/recovery/status', wrap(async (req, res) => {
+  res.json(await repl.recoveryStatus());
+}));
+
+// Pull-based repair: fetch rows this node is missing from its peers, then deliver pending notes
+app.post('/api/recovery/reconcile', wrap(async (req, res) => {
+  const reconcile = await repl.reconcile({ full: req.body?.full === true });
+  const delivery = await repl.tick({ force: true });
+  res.json({ reconcile, delivery });
+}));
 
 app.get('/api/outbox', wrap(async (req, res) => {
   const status = req.query.status === 'APPLIED' ? 'APPLIED' : req.query.status === 'ALL' ? null : 'PENDING';

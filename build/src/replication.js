@@ -147,26 +147,97 @@ async function applyEvent(note) {
       throw err;
     }
 
-    const p = payload;
-    // Only overwrite if the incoming version is newer than what we hold
-    const [upd] = await conn.query(
-      `UPDATE trips SET vendor_name=?, tpep_pickup_datetime=?, tpep_dropoff_datetime=?, trip_distance=?,
-              total_amount=?, last_modified=?, last_origin=?, is_deleted=?
-       WHERE trip_id=? AND (last_modified < ? OR (last_modified = ? AND last_origin < ?))`,
-      [p.vendor_name, p.tpep_pickup_datetime, p.tpep_dropoff_datetime, p.trip_distance, p.total_amount,
-        p.last_modified, p.last_origin, p.is_deleted, tripId, p.last_modified, p.last_modified, p.last_origin]
-    );
-    if (upd.affectedRows > 0) return 'applied';
-
-    // No older row to overwrite: either the row is missing (insert it) or ours is newer (ignore).
-    const [ins] = await conn.query(
-      `INSERT IGNORE INTO trips (trip_id, vendor_name, tpep_pickup_datetime, tpep_dropoff_datetime, trip_distance,
-              total_amount, last_modified, last_origin, is_deleted) VALUES (?,?,?,?,?,?,?,?,?)`,
-      [tripId, p.vendor_name, p.tpep_pickup_datetime, p.tpep_dropoff_datetime, p.trip_distance, p.total_amount,
-        p.last_modified, p.last_origin, p.is_deleted]
-    );
-    return ins.affectedRows > 0 ? 'applied' : 'stale';
+    return (await upsertIfNewer(conn, tripId, payload)) ? 'applied' : 'stale';
   });
+}
+
+// Last-writer-wins upsert of a full row image. True if the row changed, false if ours was newer.
+async function upsertIfNewer(conn, tripId, p) {
+  const [upd] = await conn.query(
+    `UPDATE trips SET vendor_name=?, tpep_pickup_datetime=?, tpep_dropoff_datetime=?, trip_distance=?,
+            total_amount=?, last_modified=?, last_origin=?, is_deleted=?
+     WHERE trip_id=? AND (last_modified < ? OR (last_modified = ? AND last_origin < ?))`,
+    [p.vendor_name, p.tpep_pickup_datetime, p.tpep_dropoff_datetime, p.trip_distance, p.total_amount,
+      p.last_modified, p.last_origin, p.is_deleted, tripId, p.last_modified, p.last_modified, p.last_origin]
+  );
+  if (upd.affectedRows > 0) return true;
+
+  // No older row to overwrite: either the row is missing (insert it) or ours is newer (ignore).
+  const [ins] = await conn.query(
+    `INSERT IGNORE INTO trips (trip_id, vendor_name, tpep_pickup_datetime, tpep_dropoff_datetime, trip_distance,
+            total_amount, last_modified, last_origin, is_deleted) VALUES (?,?,?,?,?,?,?,?,?)`,
+    [tripId, p.vendor_name, p.tpep_pickup_datetime, p.tpep_dropoff_datetime, p.trip_distance, p.total_amount,
+      p.last_modified, p.last_origin, p.is_deleted]
+  );
+  return ins.affectedRows > 0;
+}
+
+// ---------- recovery: pull anything we are missing from our peers ----------
+//
+// The outbox covers "sender is up, receiver was down". Reconcile covers everything else
+// (this node crashed, was restored from backup, lost rows): ask each peer for the rows
+// it holds that this node should hold, and apply the newer versions (same LWW rule).
+// Idempotent and safe to run any time; it never creates outbox notes.
+
+let lastRecovery = null;
+
+// Rows this node should hold, as seen by the asking node (called from /internal/changes)
+async function changesFor(requester, sinceCursor, afterId, limit = 500) {
+  const rows = await db.query(
+    `SELECT * FROM trips WHERE trip_id > ? AND last_modified >= ? ORDER BY trip_id LIMIT ?`,
+    [afterId, sinceCursor, limit]
+  );
+  return rows.filter((r) => cfg.ownsRow(requester, r.trip_id));
+}
+
+async function reconcile({ full = false } = {}) {
+  const peers = cfg.nodeId === 'hera' ? ['artemis', 'athena'] : ['hera'];
+  const report = { node: cfg.nodeId, started_at: new Date().toISOString(), peers: {} };
+
+  for (const peer of peers) {
+    const stat = { fetched: 0, repaired: 0, error: null };
+    report.peers[peer] = stat;
+    try {
+      const mark = await db.query('SELECT value FROM node_state WHERE name = ?', [`sync_${peer}`]);
+      const since = full || !mark.length ? 0 : Number(mark[0].value);
+      let after = 0;
+      let high = since;
+      for (;;) {
+        const page = await transport.post(peer, '/internal/changes', { requester: cfg.nodeId, since, after });
+        for (const row of page.rows) {
+          if (!cfg.ownsRow(cfg.nodeId, row.trip_id)) continue; // a shard only keeps its own fragment
+          stat.fetched++;
+          high = Math.max(high, Number(row.last_modified));
+          if (await db.withTransaction((conn) => upsertIfNewer(conn, row.trip_id, row))) stat.repaired++;
+        }
+        if (!page.more) break;
+        after = page.rows[page.rows.length - 1].trip_id;
+      }
+      // Re-read from a little before the high-water mark next time to tolerate clock skew
+      await db.query(
+        'INSERT INTO node_state (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)',
+        [`sync_${peer}`, String(Math.max(0, high - 5000))]
+      );
+    } catch (err) {
+      stat.error = err.message; // peer down: retry on the next reconcile
+    }
+  }
+
+  report.finished_at = new Date().toISOString();
+  lastRecovery = report;
+  return report;
+}
+
+async function recoveryStatus() {
+  const pending = await db.query(
+    "SELECT target_node, COUNT(*) AS pending, MIN(created_at) AS oldest FROM outbox WHERE status='PENDING' GROUP BY target_node");
+  return {
+    node: cfg.nodeId,
+    block_inbound: await getFlag('block_inbound'),
+    block_outbound: await getFlag('block_outbound'),
+    pending_by_target: pending,
+    last_reconcile: lastRecovery,
+  };
 }
 
 // ---------- delivery worker (runs on every node) ----------
@@ -230,8 +301,15 @@ async function tick({ force = false } = {}) {
 function startWorker() {
   const safeTick = (opts) => tick(opts).catch((e) => console.error(`[${cfg.nodeId}] worker:`, e.message));
   safeTick({ force: true });
+  // Recovery on startup: also pull whatever peers hold that we may have missed while down
+  reconcile()
+    .then((r) => console.log(`[${cfg.nodeId}] startup reconcile:`, JSON.stringify(r.peers)))
+    .catch((e) => console.error(`[${cfg.nodeId}] reconcile:`, e.message));
   timer = setInterval(safeTick, cfg.workerIntervalMs);
   timer.unref?.();
 }
 
-module.exports = { HttpError, writeLocal, applyEvent, tick, startWorker, getFlag, setFlag };
+module.exports = {
+  HttpError, writeLocal, applyEvent, tick, startWorker, getFlag, setFlag,
+  reconcile, changesFor, recoveryStatus,
+};
